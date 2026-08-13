@@ -143,12 +143,17 @@ async function processVideo(c: any, id: string): Promise<Response> {
     const url = new URL(c.req.url)
     const extensions = ['mp4', 'png', 'jpg', 'jpeg', 'webp', 'webm']
 
-    if (url.hostname.includes('d.') || c.req.query('isDirect') === 'true' || extensions.some((suffix) => c.req.path.endsWith(suffix))) {
+    if (
+      url.hostname.includes('d.') ||
+      url.hostname.startsWith('dtiktok') ||
+      c.req.query('isDirect') === 'true' ||
+      extensions.some((suffix) => c.req.path.endsWith(suffix))
+    ) {
       const { OFF_LOAD } = env(c) as { OFF_LOAD: string }
       const offloadUrl = OFF_LOAD || 'https://offload.tnktok.com'
 
       if (videoInfo.video.duration > 0) {
-        if ((hq || 'false').toLowerCase() == 'true' || url.hostname.includes('hq.')) {
+        if ((hq || 'false').toLowerCase() == 'true' || url.hostname.includes('hq.') || url.hostname.startsWith('hqtiktok')) {
           return new Response('', {
             status: 302,
             headers: {
@@ -179,8 +184,8 @@ async function processVideo(c: any, id: string): Promise<Response> {
 
       const responseContent = await VideoResponse(
         videoInfo,
-        (addDesc || 'false').toLowerCase() == 'true' || url.hostname.includes('a.'),
-        (hq || 'false').toLowerCase() == 'true' || url.hostname.includes('hq.'),
+        (addDesc || 'false').toLowerCase() == 'true' || url.hostname.includes('a.') || url.hostname.startsWith('atiktok'),
+        (hq || 'false').toLowerCase() == 'true' || url.hostname.includes('hq.') || url.hostname.startsWith('hqtiktok'),
         c
       )
       return returnHTMLResponse(responseContent)

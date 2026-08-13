@@ -1,0 +1,158 @@
+# Deployment onto the Ampere A1 VM (oracle-vm), behind the existing
+# cloudflared-soldier67 connector. Self-contained — do NOT chain it with
+# docker-compose.yml, it replaces that file rather than overriding it.
+#
+#   docker compose -f docker-compose.oci.yml up -d --build
+#
+# Upstream's docker-compose.yml defaults REDIS_URL to redis://redis:6379 but never
+# defines a redis service, so caching is silently dead there. This file defines one.
+name: fxtiktok-soldier67
+
+services:
+  fxtiktok:
+    build:
+      context: .
+    image: fxtiktok-soldier67:latest
+    container_name: fxtiktok-soldier67
+    restart: unless-stopped
+    command: ['bun', 'run', 'src/index.ts']
+    ports:
+      # Loopback-only, matching instagram67-node and vxinstagram-soldier67. cloudflared
+      # reaches this over soldier67_default by container name, so nothing needs to be
+      # published at all — this mapping exists only for local curl/debugging.
+      #
+      # It also sidesteps the docker/firewalld interaction: docker writes its own
+      # iptables rules ahead of firewalld's zone filtering, so a 0.0.0.0 publish would
+      # be reachable from the internet even though firewalld lists only ssh.
+      #
+      # 8085 because 8082 is .NET prod, 8083 the .NET dev stage, 8084 instagram67-node.
+      - '127.0.0.1:8085:3000'
+    environment:
+      PORT: '3000'
+
+      # Must be a PUBLICLY resolvable URL, never http://service:port — this value is
+      # baked into the og:video / oEmbed URLs that Discord and Telegram fetch from
+      # their own networks (src/util/metaHelper.tsx, src/templates/pages/*.tsx).
+      #
+      # Pointed at this same hostname on purpose: src/index.ts already does
+      # app.route('/generate', generate), so the main app serves /generate/video/:id
+      # itself and no separate offload host is required.
+      OFF_LOAD: 'https://tiktok.soldier67.com'
+
+      # Left off deliberately. serveMetrics() in src/metrics.ts has no auth, and this
+      # container answers the public tunnel hostname, so flipping this to "true"
+      # publishes /metrics to the internet. To enable: turn it on here AND add a
+      # Cloudflare WAF rule blocking path /metrics on the three hostnames, or scrape
+      # over 127.0.0.1:8085 with a WAF block in front. Prometheus config is in README.
+      METRICS_ENABLED: 'false'
+
+      REDIS_ENABLED: 'true'
+      # Service name, not container_name — see the fxtiktok-redis note about aliases.
+      REDIS_URL: 'redis://fxtiktok-redis:6379'
+    depends_on:
+      fxtiktok-redis:
+        condition: service_healthy
+    networks:
+      - soldier67-tunnel
+      - fxtiktok-internal
+    healthcheck:
+      # /favicon.ico returns 204 and is the one route that touches neither TikTok nor
+      # redis, so a red healthcheck means the process is down rather than upstream is.
+      test:
+        [
+          'CMD',
+          'bun',
+          '--eval',
+          "const port = process.env.PORT || 3000; const res = await fetch('http://127.0.0.1:' + port + '/favicon.ico'); process.exit(res.status === 204 ? 0 : 1)"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '10m'
+        max-file: '5'
+
+  fxtiktok-redis:
+    image: redis:7-alpine
+    container_name: fxtiktok-redis-soldier67
+    restart: unless-stopped
+    # No AUTH and no TLS, which is why this service is on fxtiktok-internal only and
+    # never on soldier67_default — that network is shared with cloudflared and every
+    # other stack on the box.
+    #
+    # Cache, not a datastore: TikTok scrapes are re-fetchable, so persistence is turned
+    # off (no volume, no RDB, no AOF) and memory is capped with LRU eviction instead.
+    # src/services/tiktok.ts writes with setEx at a 24h TTL.
+    command: ['redis-server', '--save', '', '--appendonly', 'no', '--maxmemory', '256mb', '--maxmemory-policy', 'allkeys-lru']
+    networks:
+      - fxtiktok-internal
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '10m'
+        max-file: '5'
+
+  # Not started by default (profile), because OFF_LOAD above points at the main
+  # hostname and the main app already serves /generate. Bring it up only if you want
+  # media traffic on its own hostname — that means a 4th tunnel public hostname plus
+  # changing OFF_LOAD to match:
+  #
+  #   docker compose -f docker-compose.oci.yml --profile offload up -d
+  fxtiktok-offload:
+    profiles: ['offload']
+    build:
+      context: .
+    image: fxtiktok-soldier67:latest
+    container_name: fxtiktok-offload-soldier67
+    restart: unless-stopped
+    command: ['bun', 'run', 'src/offload.ts']
+    ports:
+      - '127.0.0.1:8086:8787'
+    environment:
+      PORT: '8787'
+      REDIS_ENABLED: 'true'
+      REDIS_URL: 'redis://fxtiktok-redis:6379'
+    depends_on:
+      fxtiktok-redis:
+        condition: service_healthy
+    networks:
+      - soldier67-tunnel
+      - fxtiktok-internal
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'bun',
+          '--eval',
+          "const port = process.env.PORT || 8787; const res = await fetch('http://127.0.0.1:' + port + '/'); process.exit(res.ok ? 0 : 1)"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '10m'
+        max-file: '5'
+
+networks:
+  soldier67-tunnel:
+    # Pre-created out of band; ~/stacks/cloudflared/docker-compose.yml expects the
+    # same name. Neither stack owns it.
+    external: true
+    name: soldier67_default
+
+  fxtiktok-internal:
+    # No route off the host — keeps unauthenticated redis away from cloudflared and
+    # the other stacks sharing soldier67_default.
+    internal: true

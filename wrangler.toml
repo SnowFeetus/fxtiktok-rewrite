@@ -3,10 +3,26 @@ compatibility_date = "2023-01-01"
 main = "src/index.ts"
 node_compat = true
 
-vars = { WORKER_ENV = "production", OFF_LOAD = "https://offload.tnktok.com" }
+vars = { WORKER_ENV = "production", OFF_LOAD = "https://tiktok.soldier67.com" }
+
+# Standby / failover deploy. The three hostnames are currently owned by the
+# cloudflared tunnel on oracle-vm (docker-compose.oci.yml); a Workers custom domain
+# and a tunnel public hostname cannot both claim the same name, so these stay
+# commented. Until then the Worker is reachable only on its workers.dev URL, where
+# hostname-based variants can't apply — use ?addDesc=true / ?hq=true to test them.
+#
+# To fail over: delete the public hostnames in Zero Trust, uncomment below, deploy.
+# OFF_LOAD already points at tiktok.soldier67.com, which the Worker serves itself
+# via app.route('/generate', generate) — so it stays correct after the flip.
+# routes = [
+#   { pattern = "tiktok.soldier67.com", custom_domain = true },
+#   { pattern = "atiktok.soldier67.com", custom_domain = true },
+#   { pattern = "hqtiktok.soldier67.com", custom_domain = true }
+# ]
 
 [alias]
 "redis" = "./src/shims/redis-shim.mjs"
+"prom-client" = "./src/shims/prom-client-shim.mjs"
 
 [env.staging]
 name = "fxtiktok-rewrite-dev"
